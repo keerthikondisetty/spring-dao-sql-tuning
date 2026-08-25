@@ -1,0 +1,104 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Testcontainers runs natively here, so no TEST_DATABASE_URL. The runner
+      # socket behaves normally, unlike Docker Desktop's, which answers /info
+      # with a 400 from inside a container. PostgresTestBase covers both.
+      - name: verify
+        run: mvn -B verify
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 7
+
+  numbers:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: start it
+        run: make run
+
+      # Every query count in the README, checked against the running service.
+      # A change that quietly reintroduces the N+1 turns this red.
+      - name: the three query counts
+        run: |
+          id=$(docker compose exec -T db psql -U orders -d orders -qtA \
+            -c "select id from customers order by id limit 1" | tr -d '[:space:]')
+          out=$(curl -sf "localhost:8083/customers/${id}/orders/compare")
+          echo "${out}"
+          echo "${out}" | grep -q '"orders":50'
+          python3 - "${out}" <<'PY'
+          import json, sys
+          d = json.loads(sys.argv[1])
+          assert d["naive"]["queries"] == 3, d["naive"]
+          assert d["fetchJoin"]["queries"] == 1, d["fetchJoin"]
+          assert d["projection"]["queries"] == 1, d["projection"]
+          print("3, 1, 1 as documented")
+          PY
+
+      - name: the page endpoint caps its size
+        run: |
+          id=$(docker compose exec -T db psql -U orders -d orders -qtA \
+            -c "select id from customers order by id limit 1" | tr -d '[:space:]')
+          count=$(curl -sf "localhost:8083/customers/${id}/orders?page=0&size=100000" \
+            | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')
+          echo "asked for 100000, got ${count}"
+          test "${count}" -le 100
+
+      - name: the container runs as a non-root user
+        run: test "$(docker compose exec -T app id -u)" = "10001"
+
+      - name: logs on failure
+        if: failure()
+        run: docker compose logs
+
+  index:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # The plan comparison in the README, on 200k real rows. Asserts that
+      # dropping the foreign key index turns an index scan into a sequential
+      # one, rather than taking my word for it.
+      - name: seed and explain
+        run: |
+          make db
+          ./scripts/explain.sh | tee /tmp/plans.txt
+
+      - name: the plans say what the readme says
+        run: |
+          with=$(sed -n '/With the index/,/Without it/p' /tmp/plans.txt)
+          without=$(sed -n '/Without it/,/Put it back/p' /tmp/plans.txt)
+          echo "${with}" | grep -qi "index scan"
+          echo "${without}" | grep -qi "seq scan"
+          echo "${without}" | grep -qi "rows removed by filter"
