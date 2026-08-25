@@ -2,13 +2,20 @@
 set -euo pipefail
 
 # Shows what a missing foreign key index costs, on enough rows for it to
-# matter. Needs only the database, not the app: `make explain`.
+# matter. `make explain` brings the stack up first, because Flyway owns the
+# schema and Flyway runs when the application starts.
 #
 # Postgres indexes primary keys and unique constraints for you. It does not
 # index foreign keys, which catches people coming from MySQL, where InnoDB
 # creates one automatically.
 
 psql() { docker compose exec -T db psql -U orders -d orders -qtA "$@"; }
+
+if ! psql -c "select to_regclass('public.order_items')" | grep -q order_items; then
+    echo "no schema yet. the tables come from Flyway, which runs when the" >&2
+    echo "application starts, so bring the stack up: make run" >&2
+    exit 1
+fi
 
 echo "seeding 200k order rows. this takes a moment."
 

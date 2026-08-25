@@ -58,7 +58,9 @@ demo: ## Show 51 queries become 1
 	@./scripts/demo.sh
 
 .PHONY: explain
-explain: db ## Seed 200k rows and show the plan with and without the index
+explain: run ## Seed 200k rows and show the plan with and without the index
+	@# Depends on run, not db, because Flyway owns the schema and Flyway
+	@# runs when the application starts. A bare database has no tables.
 	@./scripts/explain.sh
 
 .PHONY: down

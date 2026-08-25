@@ -90,9 +90,11 @@ jobs:
       # The plan comparison in the README, on 200k real rows. Asserts that
       # dropping the foreign key index turns an index scan into a sequential
       # one, rather than taking my word for it.
+      # make run, not make db: Flyway owns the schema and it runs at
+      # application startup, so a bare database has no tables to explain.
       - name: seed and explain
         run: |
-          make db
+          make run
           ./scripts/explain.sh | tee /tmp/plans.txt
 
       - name: the plans say what the readme says
