@@ -1,0 +1,63 @@
+spring:
+  application:
+    name: orders
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/orders}
+    username: ${DATABASE_USER:orders}
+    password: ${DATABASE_PASSWORD:orders}
+    hikari:
+      # Ten, not two hundred.
+      #
+      # A pool bigger than the database can usefully serve does not add
+      # throughput, it adds queueing inside Postgres instead of inside the
+      # pool, where it is invisible. Postgres runs a process per connection,
+      # and past roughly (cores * 2 + effective spindles) they mostly contend.
+      #
+      # The number that matters is pool size times number of instances against
+      # max_connections. Ten replicas of a fifty-connection pool is 500
+      # connections, and the default max_connections is 100.
+      maximum-pool-size: 10
+      minimum-idle: 10
+      connection-timeout: 3000
+      # Shorter than any network idle timeout in front of the database, or the
+      # pool hands out connections a firewall already dropped.
+      max-lifetime: 900000
+
+  jpa:
+    # Off. With it on, the persistence context stays open for the whole
+    # request, so a lazy association touched in a Jackson serialiser quietly
+    # issues a query from the view layer. That is how an N+1 gets into
+    # production without appearing anywhere in the repository code.
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        # The counter in QueryCounter reads these. Not free, so this is a
+        # dev and test setting; in production the same signal comes from
+        # pg_stat_statements.
+        generate_statistics: true
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
+  flyway:
+    enabled: true
+
+logging:
+  level:
+    # Uncomment to watch the N+1 happen line by line.
+    # org.hibernate.SQL: debug
+    org.hibernate.stat: info
+
+seed:
+  enabled: ${SEED_ENABLED:false}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+server:
+  shutdown: graceful
